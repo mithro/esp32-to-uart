@@ -2,8 +2,11 @@
 import datetime
 import ipaddress
 import random
+import socket
+import time
 
 import pytest
+from conftest import free_port, read_until
 
 
 class Ring:
@@ -237,3 +240,69 @@ def test_a_disconnect_starts_the_ten_good_minutes_over(core):
 
 def test_nothing_without_wifi(core):
     assert looks(core, lambda t: None, 7200) == []
+
+
+@pytest.fixture
+def server(core):
+    """The TCP server in this process, so that a test can set the ring's counters."""
+    made = []
+
+    def make(ring, replay, allow="127.0.0.1"):
+        s = ring.ffi.new("con_server_t *")
+        ring.lib.con_server_init(s, ring.r)
+        s.allow_n = ring.lib.con_allow_parse(allow.encode(), s.allow, ring.lib.CON_NETS)
+        s.replay = replay
+        port = free_port()
+        assert ring.lib.con_server_open(s, port)
+        made.append((ring.lib, s))
+        return s, port
+
+    yield make
+    for lib, s in made:
+        lib.con_server_close(s)
+
+
+def replayed(ring, s, port, want):
+    """What a new client is sent."""
+    with socket.create_connection(("127.0.0.1", port), 5) as c:
+        for _ in range(20):
+            ring.lib.con_server_poll(s)
+            time.sleep(0.005)
+        got = read_until(c, want, 2)
+        ring.lib.con_server_poll(s)  # and what it confirmed counts
+    ring.lib.con_server_poll(s)
+    return got
+
+
+def test_replay_new_moves_on_after_more_than_2_gib_without_a_client(core, server):
+    r = Ring(core)
+    s, port = server(r, r.lib.CON_REPLAY_NEW)
+    r.r.head = 2**31 + 100000  # as after days of output that nobody read
+    r.lib.con_server_poll(s)
+    r.put(b"newest\r\n")
+    first = replayed(r, s, port, b"newest\r\n")
+    assert b"bytes lost here" in first and first.endswith(b"newest\r\n")
+    assert replayed(r, s, port, b"newest\r\n") == b""
+
+
+@pytest.mark.parametrize("head", [2**32 - 5000, 2**32 - 100], ids=["before", "across"])
+def test_replay_all_is_the_whole_buffer_after_the_counter_wraps(core, server, head):
+    r = Ring(core)
+    s, port = server(r, r.lib.CON_REPLAY_ALL)
+    r.r.head = 0
+    r.put(b"." * 10000)  # the buffer is full
+    r.r.head = head
+    r.put(b"y" * 200 + b"the end")
+    got = replayed(r, s, port, b"the end")
+    assert got.endswith(b"the end") and len(got) == 4096 - 2 * r.lib.CON_WRITE_MAX
+
+
+def test_the_refused_address_is_the_one_that_was_refused(core, server):
+    r = Ring(core)
+    s, port = server(r, r.lib.CON_REPLAY_NEW)
+    with socket.create_connection(("127.0.0.1", port), 5, source_address=("127.0.0.2", 0)):
+        with socket.create_connection(("127.0.0.1", port), 5):
+            time.sleep(0.05)
+            r.lib.con_server_poll(s)  # takes both
+            assert s.rejected == 1
+            assert s.last_ip == int(ipaddress.ip_address("127.0.0.2"))

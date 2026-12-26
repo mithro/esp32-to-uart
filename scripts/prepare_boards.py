@@ -328,7 +328,9 @@ def load_images(folder: pathlib.Path | None) -> dict[str, bytes]:
     """The three image files, checked against the SHA-256 this script was written for."""
     if folder is None:
         folder = REPO / "tmp" / f"firmware-{RELEASE}"
-        if not all((folder / name).exists() for name in IMAGES):
+        # by content, not by name: a fetch that was cut short is fetched again
+        if not all((folder / name).is_file() and sha256((folder / name).read_bytes()) == want
+                   for name, (_, want) in IMAGES.items()):
             print(f"Fetching the firmware-{RELEASE} branch for the images", flush=True)
             folder.mkdir(parents=True, exist_ok=True)
             subprocess.run(["git", "-C", str(REPO), "fetch", "-q", "origin", f"firmware-{RELEASE}"], check=True)

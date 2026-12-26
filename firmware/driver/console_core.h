@@ -65,6 +65,7 @@ typedef struct {
   uint32_t   last_ms;             // when the last byte came in
   uint32_t   marks;               // line starts since start; wraps
   bool       bol;                 // the next byte starts a line
+  bool       full;                // the buffer has been filled once: head alone can't tell, it wraps
   con_mark_t mark[CON_MARKS];
 } con_ring_t;
 
@@ -98,6 +99,7 @@ static inline void con_ring_write(con_ring_t *r, const uint8_t *data, size_t len
       if (data[i] == '\n') { r->bol = true; }
     }
     con_store(&r->last_ms, ms);
+    if (h > con_ring_keep(r)) { r->full = true; }
     con_store(&r->head, h);
     data += n;
     len -= n;
@@ -346,7 +348,7 @@ typedef struct {
   uint8_t      replay;
   con_client_t c[CON_CLIENTS];
   uint32_t     delivered;         // the furthest any client has confirmed
-  uint32_t     accepted, rejected, last_ip;
+  uint32_t     accepted, rejected, last_ip;   // last_ip: the last one refused
   size_t     (*room)(void *ctx);                                    // bytes tx() can take now
   void       (*tx)(void *ctx, const uint8_t *data, size_t len);     // to the UART
   void       (*brk)(void *ctx);                                     // send a serial BREAK
@@ -432,7 +434,6 @@ static inline void con_server_accept(con_server_t *s) {
     if (fd < 0) { return; }
     uint32_t ip = ntohl(a.sin_addr.s_addr);
     con_client_t *slot = NULL;
-    s->last_ip = ip;
     if (con_allowed(s->allow, s->allow_n, ip)) {
       for (int i = 0; i < CON_CLIENTS && !slot; i++) {
         if (s->c[i].fd < 0) { slot = &s->c[i]; }
@@ -447,6 +448,7 @@ static inline void con_server_accept(con_server_t *s) {
     }
     if (!slot || !con_nonblock(fd)) {
       s->rejected++;
+      s->last_ip = ip;
       close(fd);
       continue;
     }
@@ -462,7 +464,7 @@ static inline void con_server_accept(con_server_t *s) {
     slot->order = ++s->accepted;
     uint32_t head = con_load(&s->ring->head);
     if (s->replay == CON_REPLAY_NEW) { slot->pos = s->delivered; }
-    else if (s->replay == CON_REPLAY_ALL) { slot->pos = head > con_ring_keep(s->ring) ? head - con_ring_keep(s->ring) + CON_WRITE_MAX : 0; }
+    else if (s->replay == CON_REPLAY_ALL) { slot->pos = s->ring->full ? head - con_ring_keep(s->ring) + CON_WRITE_MAX : 0; }
     else { slot->pos = head; }
     if (s->telnet) {
       static const uint8_t hello[] = { TN_IAC, TN_WILL, TN_ECHO, TN_IAC, TN_WILL, TN_SGA,
@@ -475,6 +477,7 @@ static inline void con_server_accept(con_server_t *s) {
 /* Take telnet commands out of what a client sent. Returns the bytes left to type. */
 static inline size_t con_telnet_decode(con_server_t *s, con_client_t *c, uint8_t *b, size_t n) {
   size_t o = 0;
+  bool broke = false;                                       // one BREAK per read: each one stalls the caller
   for (size_t i = 0; i < n; i++) {
     uint8_t ch = b[i];
     switch (c->tn) {
@@ -488,7 +491,8 @@ static inline size_t con_telnet_decode(con_server_t *s, con_client_t *c, uint8_t
         c->tn = 0;
         if (ch == TN_IAC) { b[o++] = ch; }
         else if (ch == TN_BRK) {
-          if (s->write_ok && s->brk) {                      // after what was typed before it
+          if (s->write_ok && s->brk && !broke) {            // after what was typed before it
+            broke = true;
             if (o && s->tx) { s->tx(s->ctx, b, o); }
             o = 0;
             s->brk(s->ctx);
@@ -577,6 +581,9 @@ static inline void con_client_confirmed(con_server_t *s, const con_client_t *c) 
 
 static inline void con_server_poll(con_server_t *s) {
   if (s->lfd < 0) { return; }
+  // Positions are compared by their signed difference, so this one must not fall 2 GiB behind.
+  uint32_t head = con_load(&s->ring->head);
+  if (head - s->delivered > 0x40000000u) { s->delivered = head - 0x20000000u; }
   con_server_accept(s);
   for (int i = 0; i < CON_CLIENTS; i++) {
     con_client_t *c = &s->c[i];

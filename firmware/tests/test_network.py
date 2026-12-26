@@ -142,6 +142,13 @@ def test_read_only_ignores_typing_and_break(adapter):
         assert a.pi_receives(b"r", 0.5) == b""
 
 
+def test_many_breaks_at_once_send_one(adapter):
+    a = adapter(telnet=1)
+    with a.connect() as c:
+        c.sendall(b"a" + b"\xff\xf3" * 20 + b"b")
+        assert a.pi_receives(b"b") == b"a<BREAK>b"
+
+
 def test_telnet_bytes(adapter):
     a = adapter(telnet=1)
     with a.connect() as c:

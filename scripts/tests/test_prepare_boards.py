@@ -924,3 +924,20 @@ def test_the_list_of_boards_must_be_ignored_by_git(tmp_path):
     pb.check_ignored(pb.REPO / "config" / "site.boards.tsv")     # config/* is ignored
     with pytest.raises(pb.Stop):
         pb.check_ignored(pb.REPO / "docs" / "site.boards.tsv")
+
+
+def test_a_damaged_cached_image_is_fetched_again(monkeypatch, tmp_path):
+    good = {name: name.encode() for name in pb.IMAGES}
+    monkeypatch.setattr(pb, "REPO", tmp_path)
+    monkeypatch.setattr(pb, "IMAGES", {name: (at, pb.sha256(good[name])) for name, (at, _) in pb.IMAGES.items()})
+    folder = tmp_path / "tmp" / f"firmware-{pb.RELEASE}"
+    folder.mkdir(parents=True)
+    for name in good:
+        (folder / name).write_bytes(b"cut short")
+
+    def git(command, **kwargs):
+        name = command[-1].partition(":")[2]
+        return pb.subprocess.CompletedProcess(command, 0, stdout=good.get(name, b""))
+
+    monkeypatch.setattr(pb.subprocess, "run", git)
+    assert pb.load_images(None) == good
