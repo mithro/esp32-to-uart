@@ -1,7 +1,7 @@
-# Firmware images, 0.1.2
+# Firmware images, 0.1.3
 
-Built on 26 Dec 2026. Nothing is lost when the Wi-Fi drops or a restart cuts in, and tools
-can configure it over HTTP. Tested in an emulator, not on a board yet.
+Built on 26 Dec 2026. As 0.1.2, which runs on a SuperMini, but passwords stay out
+of the log, and `Status 2` shows the release. Tested in an emulator, not on a board yet.
 
 | File | Written at | |
 |---|---|---|
@@ -10,5 +10,5 @@ can configure it over HTTP. Tested in an emulator, not on a board yet.
 | `tasmota32c3-safeboot.bin` | 0x10000 | the recovery image alone |
 
 These images are GPL-3.0, because they contain Tasmota. Their source is this
-repository at commit 9d11f8c and the Tasmota release that its
+repository at commit 1af0078 and the Tasmota release that its
 `firmware/build.py` names (v16.1.0).
